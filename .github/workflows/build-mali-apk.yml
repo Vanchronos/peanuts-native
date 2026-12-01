@@ -33,8 +33,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
-          cache-dependency-path: ${{ runner.temp }}/mali-source/android/app/gradle/wrapper/gradle-wrapper.properties
 
       - name: Set up Python 3.14
         uses: actions/setup-python@v5
