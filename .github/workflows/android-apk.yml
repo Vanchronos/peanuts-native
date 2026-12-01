@@ -1,0 +1,112 @@
+name: Android APK - Mali diagnostic
+
+on:
+  push:
+    branches:
+      - mali-fd-alias-diagnostics
+    paths:
+      - ".github/workflows/android-apk.yml"
+      - "android/**"
+      - "dm/**"
+      - "peanuts/**"
+      - "scripts/**"
+      - "docs/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-mali-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Peanuts Native test APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out diagnostic branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: mali-fd-alias-diagnostics
+          persist-credentials: false
+
+      - name: Install Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: android/app/**/*.gradle*
+
+      - name: Install .NET SDK 10.0.114
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.114"
+
+      - name: Prepare Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh ninja-build cmake clang lld llvm zlib1g-dev zip unzip perl python3-venv
+          python3 -m venv "$RUNNER_TEMP/peanuts-python"
+          "$RUNNER_TEMP/peanuts-python/bin/python" -m pip install --upgrade pip fonttools
+          echo "$RUNNER_TEMP/peanuts-python/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept licenses and install pinned Android packages
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Build the Android on-device packer
+        shell: bash
+        run: |
+          zsh android/ondevice/build.sh "$RUNNER_TEMP/peanuts-native-android" all 2>&1 | tee "$RUNNER_TEMP/packer-build.log"
+          test -f "$RUNNER_TEMP/peanuts-native-android/stage/lib/libnxpack.so"
+          test -f "$RUNNER_TEMP/peanuts-native-android/stage/lib/libdmsh_xlate.so"
+          test -f "$RUNNER_TEMP/peanuts-native-android/stage/lib/libSPIRV-Tools-shared.so"
+
+      - name: Build diagnostic test APK
+        working-directory: android/app
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -PnxApp=peanuts \
+            -PnxAppId=peanutstest \
+            -PnxLabel="Peanuts Native Mali Diagnostic" \
+            -PnxGames=01007EF00011E000 \
+            -PnxGenericHost=true \
+            -PnxMinSdk=31 \
+            -PnxLsfg=false \
+            -PnxPackEngine=native \
+            -PnxPackStage="$RUNNER_TEMP/peanuts-native-android/stage" \
+            apk 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+          test -s out/nxnative-android-peanuts.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-native-mali-diagnostic-apk
+          path: android/app/out/nxnative-android-peanuts.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-native-mali-build-logs
+          path: |
+            ${{ runner.temp }}/packer-build.log
+            ${{ runner.temp }}/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
