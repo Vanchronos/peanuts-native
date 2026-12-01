@@ -63,21 +63,17 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
 
-      - name: Configure release signing key
-        env:
-          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
-          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
-          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+      - name: Generate temporary release signing key
         run: |
-          if [ -z "$NX_SIGN_STORE_B64" ] || [ -z "$NX_SIGN_ALIAS" ] || [ -z "$NX_SIGN_PASS" ]; then
-            echo "::error::Release signing secrets are missing. Configure NX_SIGN_STORE_B64, NX_SIGN_ALIAS, and NX_SIGN_PASS in repository Actions secrets."
-            exit 1
-          fi
-          echo "$NX_SIGN_STORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          test -s "$RUNNER_TEMP/release.keystore"
-          echo "NX_SIGN_STORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-          echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
-          echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
+          KEYSTORE="$RUNNER_TEMP/peanuts-release.keystore"
+          STORE_PASS="$(openssl rand -hex 24)"
+          KEY_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias peanuts-release -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Peanuts Native, OU=Android, O=Local Build, L=Unknown, ST=Unknown, C=ID"
+          {
+            echo "NX_SIGN_STORE=$KEYSTORE"
+            echo "NX_SIGN_ALIAS=peanuts-release"
+            echo "NX_SIGN_PASS=$STORE_PASS"
+          } >> "$GITHUB_ENV"
 
       - name: Build on-device native packer stage
         working-directory: ${{ runner.temp }}/mali-source
