@@ -25,29 +25,42 @@ static void vka_fd_destroy(vka_fns *f, VkDevice dev, vka_fd_memory *m) {
 }
 
 static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp,
-                              VkDeviceSize n, int bda, vka_fd_memory *out) {
+                              VkDeviceSize n, int bda, vka_fd_memory *out, const char **failed_at) {
     *out = (vka_fd_memory){.fd = -1};
+    const char *phase = "entry points";
+    if (failed_at) *failed_at = phase;
     if (!f->vkGetMemoryFdKHR || !f->vkGetPhysicalDeviceExternalBufferProperties) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkPhysicalDeviceExternalBufferInfo qi = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, .usage = vka_guest_usage(bda),
                                             .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
-    VkExternalBufferProperties ep = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES}; f->vkGetPhysicalDeviceExternalBufferProperties(pd, &qi, &ep);
+    VkExternalBufferProperties ep = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    phase = "query external-buffer support"; if (failed_at) *failed_at = phase;
+    f->vkGetPhysicalDeviceExternalBufferProperties(pd, &qi, &ep);
+    phase = "external buffer is not exportable"; if (failed_at) *failed_at = phase;
     if (!(ep.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) return VK_ERROR_FEATURE_NOT_PRESENT;
     VkExternalMemoryBufferCreateInfo ei = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = qi.handleType};
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &ei, .size = n, .usage = qi.usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-    VkResult r = f->vkCreateBuffer(dev, &bi, NULL, &out->buf); if (r) return r;
+    VkResult r;
+    phase = "create exportable buffer"; if (failed_at) *failed_at = phase;
+    if ((r = f->vkCreateBuffer(dev, &bi, NULL, &out->buf))) goto fail;
     VkMemoryRequirements mr; f->vkGetBufferMemoryRequirements(dev, out->buf, &mr);
     uint32_t type = UINT32_MAX; const VkMemoryPropertyFlags hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     for (uint32_t i = 0; i < mp->memoryTypeCount; i++) if ((mr.memoryTypeBits & (1u << i)) && (mp->memoryTypes[i].propertyFlags & hv) == hv) {
         if (type == UINT32_MAX || (mp->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) type = i;
     }
+    phase = "find host-visible coherent memory type"; if (failed_at) *failed_at = phase;
     if (type == UINT32_MAX) { r = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
     VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .pNext = bda ? &af : NULL, .buffer = out->buf};
     VkExportMemoryAllocateInfo ex = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = qi.handleType};
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &ex, .allocationSize = mr.size, .memoryTypeIndex = type};
-    if ((r = f->vkAllocateMemory(dev, &ai, NULL, &out->mem)) || (r = f->vkBindBufferMemory(dev, out->buf, out->mem, 0)) ||
-        (r = f->vkMapMemory(dev, out->mem, 0, VK_WHOLE_SIZE, 0, &out->mapped))) goto fail;
+    phase = "allocate exportable memory"; if (failed_at) *failed_at = phase;
+    if ((r = f->vkAllocateMemory(dev, &ai, NULL, &out->mem))) goto fail;
+    phase = "bind exportable memory to buffer"; if (failed_at) *failed_at = phase;
+    if ((r = f->vkBindBufferMemory(dev, out->buf, out->mem, 0))) goto fail;
+    phase = "map exported memory"; if (failed_at) *failed_at = phase;
+    if ((r = f->vkMapMemory(dev, out->mem, 0, VK_WHOLE_SIZE, 0, &out->mapped))) goto fail;
     VkMemoryGetFdInfoKHR gi = {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = out->mem, .handleType = qi.handleType};
+    phase = "export memory fd"; if (failed_at) *failed_at = phase;
     if ((r = f->vkGetMemoryFdKHR(dev, &gi, &out->fd))) goto fail;
     return VK_SUCCESS;
 fail:
@@ -57,8 +70,9 @@ fail:
 static int vka_fd_enabled(void) { const char *e = getenv("DM_VK_FD_ALIAS"); return !e || strcmp(e, "0"); }
 
 static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, char *why, size_t whyn) {
-    const size_t n = 65536; vka_fd_memory m; VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, &m);
-    if (r) { snprintf(why, whyn, "export allocation failed (%d)", r); return 0; }
+    const size_t n = 65536; vka_fd_memory m; const char *phase = NULL;
+    VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, &m, &phase);
+    if (r) { snprintf(why, whyn, "exported alias setup failed at %s (%d)", phase ? phase : "unknown phase", r); return 0; }
     void *at = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); int ok = 0;
     if (at != MAP_FAILED) {
         void *a = mmap(at, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, m.fd, 0);
