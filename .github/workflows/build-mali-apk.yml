@@ -1,4 +1,4 @@
-name: Build MaliPeanutGPT APK
+name: Build MaliPeanutGPT Full Release APK
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build full debug APK (MaliPeanutGPT)
+    name: Build full release APK (MaliPeanutGPT)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -59,6 +59,22 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
 
+      - name: Configure release signing key
+        env:
+          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          if [ -z "$NX_SIGN_STORE_B64" ] || [ -z "$NX_SIGN_ALIAS" ] || [ -z "$NX_SIGN_PASS" ]; then
+            echo "::error::Release signing secrets are missing. Configure NX_SIGN_STORE_B64, NX_SIGN_ALIAS, and NX_SIGN_PASS in repository Actions secrets."
+            exit 1
+          fi
+          echo "$NX_SIGN_STORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+          echo "NX_SIGN_STORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
+          echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
+
       - name: Build on-device native packer stage
         working-directory: ${{ runner.temp }}/mali-source
         env:
@@ -68,22 +84,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mali-work"
           zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/mali-work"
 
-      - name: Build APK with Gradle
+      - name: Build full release APK with Gradle
         working-directory: ${{ runner.temp }}/mali-source/android/app
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
           MSBuildEnableWorkloadResolver: "false"
+          NX_SIGN_STORE: ${{ env.NX_SIGN_STORE }}
+          NX_SIGN_ALIAS: ${{ env.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ env.NX_SIGN_PASS }}
         run: |
           chmod +x ./gradlew
-          ./gradlew -PnxApp=peanuts -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/mali-work/stage" -PnxVersion=0.4-preview assembleDebug --no-daemon --console=plain
+          ./gradlew -PnxApp=peanuts -PnxRelease=true -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/mali-work/stage" -PnxVersion=0.4-preview assembleRelease --no-daemon --console=plain
 
-      - name: Upload APK and build reports
+      - name: Upload release APK and build reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MaliPeanutGPT-debug-apk
+          name: MaliPeanutGPT-full-release-apk
           path: |
-            ${{ runner.temp }}/mali-source/android/app/build/outputs/apk/**/*.apk
+            ${{ runner.temp }}/mali-source/android/app/build/outputs/apk/release/**/*.apk
             ${{ runner.temp }}/mali-source/android/app/build/reports/**
           if-no-files-found: warn
           retention-days: 14
